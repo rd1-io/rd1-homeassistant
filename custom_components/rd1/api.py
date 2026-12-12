@@ -15,6 +15,10 @@ class Rd1ApiError(HomeAssistantError):
     """Transport-level error talking to the CU."""
 
 
+class Rd1AuthError(Rd1ApiError):
+    """The CU wants a token (local password is set) or the token is wrong."""
+
+
 class Rd1CommandRejected(HomeAssistantError):
     """The CU consciously refused a command (interlock)."""
 
@@ -22,8 +26,9 @@ class Rd1CommandRejected(HomeAssistantError):
 class Rd1ApiClient:
     """Thin wrapper over the CU's local REST API."""
 
-    def __init__(self, session: aiohttp.ClientSession, host: str) -> None:
+    def __init__(self, session: aiohttp.ClientSession, host: str, token: str | None = None) -> None:
         self._session = session
+        self._headers = {"Authorization": f"Bearer {token}"} if token else {}
         self.set_host(host)
 
     @property
@@ -38,7 +43,9 @@ class Rd1ApiClient:
         url = f"{self._base}{path}"
         try:
             async with asyncio.timeout(REQUEST_TIMEOUT):
-                async with self._session.get(url) as resp:
+                async with self._session.get(url, headers=self._headers) as resp:
+                    if resp.status in (401, 403):
+                        raise Rd1AuthError(f"{self._host}: нужен токен доступа")
                     resp.raise_for_status()
                     data = await resp.json(content_type=None)
         except TimeoutError as exc:
@@ -64,7 +71,9 @@ class Rd1ApiClient:
         url = f"{self._base}{CMD_PATH}"
         try:
             async with asyncio.timeout(REQUEST_TIMEOUT):
-                async with self._session.post(url, json=command) as resp:
+                async with self._session.post(url, json=command, headers=self._headers) as resp:
+                    if resp.status in (401, 403):
+                        raise Rd1AuthError(f"{self._host}: нужен токен доступа")
                     if resp.status >= 400:
                         text = await resp.text()
                         raise Rd1ApiError(f"CU ответил {resp.status}: {text[:200]}")

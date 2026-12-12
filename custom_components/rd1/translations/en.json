@@ -5,18 +5,23 @@
         "title": "Connect an rd1.io controller",
         "description": "Enter the controller IP address or hostname. On the same network the device is discovered automatically.",
         "data": {
-          "host": "Host (IP or hostname)"
+          "host": "Host (IP or hostname)",
+          "token": "Access token (Controller 2 and 3: the controller Service page)"
         }
       },
       "zeroconf_confirm": {
         "title": "rd1.io controller discovered",
-        "description": "Found device {serial} ({product}) at {host}. Confirm to connect."
+        "description": "Found device {serial} ({product}) at {host}. Confirm to connect.",
+        "data": {
+          "token": "Access token (Controller 2 and 3: the controller Service page)"
+        }
       }
     },
     "error": {
       "unreachable": "Device unreachable or not answering on /api/ha",
       "unsupported_api": "Device reports an unsupported ha_api",
-      "bad_serial": "Device reports an invalid serial number"
+      "bad_serial": "Device reports an invalid serial number",
+      "invalid_auth": "A token is required: create one on the controller Service page"
     },
     "abort": {
       "already_configured": "A device with this serial number is already configured",
@@ -31,14 +36,16 @@
         "title": "Controller address",
         "description": "IP or hostname Home Assistant uses to poll this device.",
         "data": {
-          "host": "Host (IP or hostname)"
+          "host": "Host (IP or hostname)",
+          "token": "Access token (Controller 2 and 3: the controller Service page)"
         }
       }
     },
     "error": {
       "unreachable": "Device unreachable or not answering on /api/ha",
       "unsupported_api": "Device reports an unsupported ha_api",
-      "serial_mismatch": "That address belongs to a different serial — add it as a separate entry"
+      "serial_mismatch": "That address belongs to a different serial — add it as a separate entry",
+      "invalid_auth": "A token is required: create one on the controller Service page"
     }
   },
   "exceptions": {

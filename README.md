@@ -10,3 +10,7 @@
 5. Settings → Devices & services → Add integration → **rd1.io**.
 
 On the same network the device is discovered automatically. Otherwise enter the controller IP.
+
+## Голова щита (Контроллер 2 и 3)
+
+Подключается так же. Сущности берутся из сетапа головы: каналы устройств и сцены, каждое устройство сетапа отдельным устройством HA с комнатой из сетапа. Голове нужен токен: создайте его на странице «Сервис» контроллера и вставьте в поле «Токен».

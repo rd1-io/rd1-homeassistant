@@ -25,7 +25,7 @@ class Rd1Entity(CoordinatorEntity[Rd1Coordinator], Entity):
 
     @property
     def device_info(self) -> dict[str, Any]:
-        return self.coordinator.device_info()
+        return self.coordinator.device_info(self.desc.get("device"))
 
     @property
     def available(self) -> bool:

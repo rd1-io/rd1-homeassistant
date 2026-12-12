@@ -60,7 +60,24 @@ class Rd1Coordinator(DataUpdateCoordinator[dict[str, Any]]):
     def entities(self) -> list[dict[str, Any]]:
         return list(self.catalog.get("entities") or [])
 
-    def device_info(self) -> dict[str, Any]:
+    def device_info(self, sub: dict[str, Any] | None = None) -> dict[str, Any]:
+        """The CU itself, or a module behind it when the descriptor names one.
+
+        Голова щита отдаёт у сущности `device` {id, name, model, area}: модуль на линии
+        становится своим устройством HA за головой (via_device), с комнатой из сетапа.
+        """
+        if isinstance(sub, dict) and sub.get("id"):
+            info: dict[str, Any] = {
+                "identifiers": {(DOMAIN, f"{self.serial}:{sub['id']}")},
+                "name": str(sub.get("name") or sub["id"]),
+                "manufacturer": "rd1.io",
+                "via_device": (DOMAIN, self.serial),
+            }
+            if sub.get("model"):
+                info["model"] = str(sub["model"])
+            if sub.get("area"):
+                info["suggested_area"] = str(sub["area"])
+            return info
         host = str(self.entry.data.get(CONF_HOST) or self.client.host)
         info: dict[str, Any] = {
             "identifiers": {(DOMAIN, self.serial)},

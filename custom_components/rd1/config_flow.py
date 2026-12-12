@@ -21,8 +21,8 @@ from homeassistant.const import CONF_HOST
 from homeassistant.core import callback
 from homeassistant.helpers import aiohttp_client
 
-from .api import Rd1ApiClient, Rd1ApiError
-from .const import CONF_SERIAL, DOMAIN, SERIAL_RE
+from .api import Rd1ApiClient, Rd1ApiError, Rd1AuthError
+from .const import CONF_SERIAL, CONF_TOKEN, DOMAIN, SERIAL_RE
 
 _SERIAL = re.compile(SERIAL_RE)
 
@@ -55,18 +55,21 @@ class Rd1ConfigFlow(ConfigFlow, domain=DOMAIN):
         self._discovered_host: str | None = None
         self._catalog: dict[str, Any] | None = None
         self._discovery_placeholders: dict[str, str] = {}
+        self._token: str | None = None
 
     @staticmethod
     @callback
     def async_get_options_flow(config_entry: ConfigEntry) -> OptionsFlow:
         return Rd1OptionsFlow()
 
-    async def _validate_host(self, host: str) -> dict[str, Any]:
+    async def _validate_host(self, host: str, token: str | None = None) -> dict[str, Any]:
         """Fetch /api/ha from the host; raise ValueError with a reason on failure."""
         session = aiohttp_client.async_get_clientsession(self.hass)
-        client = Rd1ApiClient(session, host)
+        client = Rd1ApiClient(session, host, token)
         try:
             catalog = await client.get_catalog()
+        except Rd1AuthError as exc:
+            raise ValueError("invalid_auth") from exc
         except Rd1ApiError as exc:
             raise ValueError("unreachable") from exc
         if catalog.get("ha_api") != 1:
@@ -81,15 +84,16 @@ class Rd1ConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             host = str(user_input[CONF_HOST]).strip()
+            self._token = str(user_input.get(CONF_TOKEN) or "").strip() or None
             try:
-                catalog = await self._validate_host(host)
+                catalog = await self._validate_host(host, self._token)
             except ValueError as exc:
                 errors["base"] = str(exc)
             else:
                 return self._make_entry(host, str(catalog["serial"]), catalog)
         return self.async_show_form(
             step_id="user",
-            data_schema=vol.Schema({vol.Required(CONF_HOST): str}),
+            data_schema=vol.Schema({vol.Required(CONF_HOST): str, vol.Optional(CONF_TOKEN): str}),
             errors=errors,
         )
 
@@ -112,23 +116,31 @@ class Rd1ConfigFlow(ConfigFlow, domain=DOMAIN):
         return await self.async_step_zeroconf_confirm()
 
     async def async_step_zeroconf_confirm(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        errors: dict[str, str] = {}
         if user_input is not None:
             host = self._discovered_host
+            self._token = str(user_input.get(CONF_TOKEN) or "").strip() or None
             try:
-                catalog = await self._validate_host(host)
+                catalog = await self._validate_host(host, self._token)
             except ValueError as exc:
-                return self.async_abort(reason=str(exc))
-            return self._make_entry(host, str(catalog["serial"]), catalog)
+                # Голова с паролем: спросить токен ещё раз, остальное - отказ
+                if str(exc) != "invalid_auth":
+                    return self.async_abort(reason=str(exc))
+                errors["base"] = "invalid_auth"
+            else:
+                return self._make_entry(host, str(catalog["serial"]), catalog)
         return self.async_show_form(
             step_id="zeroconf_confirm",
+            data_schema=vol.Schema({vol.Optional(CONF_TOKEN): str}),
             description_placeholders=self._discovery_placeholders,
+            errors=errors,
         )
 
     def _make_entry(self, host: str, serial: str, catalog: dict[str, Any]) -> ConfigFlowResult:
         name = str(catalog.get("name") or catalog.get("product") or serial)
         return self.async_create_entry(
             title=entry_title(name, host),
-            data={CONF_HOST: host, CONF_SERIAL: serial},
+            data={CONF_HOST: host, CONF_SERIAL: serial, **({CONF_TOKEN: self._token} if self._token else {})},
         )
 
 
@@ -138,12 +150,16 @@ class Rd1OptionsFlow(OptionsFlow):
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
         errors: dict[str, str] = {}
         current = str(self.config_entry.data.get(CONF_HOST) or "")
+        current_token = str(self.config_entry.data.get(CONF_TOKEN) or "")
         if user_input is not None:
             host = str(user_input[CONF_HOST]).strip()
+            token = str(user_input.get(CONF_TOKEN) or "").strip() or None
             session = aiohttp_client.async_get_clientsession(self.hass)
-            client = Rd1ApiClient(session, host)
+            client = Rd1ApiClient(session, host, token)
             try:
                 catalog = await client.get_catalog()
+            except Rd1AuthError:
+                errors["base"] = "invalid_auth"
             except Rd1ApiError:
                 errors["base"] = "unreachable"
             else:
@@ -155,13 +171,22 @@ class Rd1OptionsFlow(OptionsFlow):
                     name = str(catalog.get("name") or catalog.get("product") or catalog.get("serial"))
                     self.hass.config_entries.async_update_entry(
                         self.config_entry,
-                        data={**self.config_entry.data, CONF_HOST: host},
+                        data={
+                            **{k: v for k, v in self.config_entry.data.items() if k != CONF_TOKEN},
+                            CONF_HOST: host,
+                            **({CONF_TOKEN: token} if token else {}),
+                        },
                         title=entry_title(name, host),
                     )
                     await self.hass.config_entries.async_reload(self.config_entry.entry_id)
                     return self.async_create_entry(title="", data={})
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema({vol.Required(CONF_HOST, default=current): str}),
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_HOST, default=current): str,
+                    vol.Optional(CONF_TOKEN, description={"suggested_value": current_token}): str,
+                }
+            ),
             errors=errors,
         )
