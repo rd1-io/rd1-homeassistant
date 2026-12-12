@@ -199,6 +199,9 @@ _FIELD_TO_STATE = {
     "temperature": "target_temp",
     "humidity": "humidity",
     "brightness_pct": "brightness_pct",
+    "hue": "hue",
+    "saturation": "saturation",
+    "color_temp_pct": "color_temp_pct",
 }
 
 
@@ -271,7 +274,9 @@ def build_command(cmd_template: dict[str, Any], service_fields: dict[str, Any]) 
     """Instantiate a catalog command object from a HA service call.
 
     `service_fields` maps the declarative `from` names (percentage, temperature,
-    humidity, brightness_pct, hvac_mode, preset_mode, on, value) to values.
+    humidity, brightness_pct, hvac_mode, preset_mode, on, value, hue, saturation,
+    color_temp_pct) to values. A parameter marked `optional: true` is left out
+    of the command when the service call does not carry its field.
     """
     out: dict[str, Any] = {}
     for key, raw in cmd_template.items():
@@ -283,7 +288,10 @@ def build_command(cmd_template: dict[str, Any], service_fields: dict[str, Any]) 
         if not isinstance(raw, dict) or "from" not in raw:
             out[key] = raw  # static literal
             continue
-        out[key] = _transform_param(raw, service_fields.get(raw["from"]))
+        value = service_fields.get(raw["from"])
+        if value is None and raw.get("optional") is True:
+            continue
+        out[key] = _transform_param(raw, value)
     return out
 
 

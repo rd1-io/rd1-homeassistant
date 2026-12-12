@@ -29,6 +29,7 @@ PLATFORMS: list[Platform] = [
     Platform.FAN,
     Platform.CLIMATE,
     Platform.HUMIDIFIER,
+    Platform.COVER,
 ]
 
 

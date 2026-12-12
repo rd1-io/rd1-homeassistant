@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.const import EntityCategory
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
@@ -22,6 +23,9 @@ class Rd1Entity(CoordinatorEntity[Rd1Coordinator], Entity):
         self.desc = desc
         self._attr_unique_id = f"{coordinator.serial}:{desc['platform']}:{desc['id']}"
         self._attr_name = str(desc.get("name") or desc["id"])
+        category = desc.get("entity_category")
+        if category in ("config", "diagnostic"):
+            self._attr_entity_category = EntityCategory(category)
 
     @property
     def device_info(self) -> dict[str, Any]:

@@ -112,6 +112,35 @@ def test_build_command_preset_none_uses_empty_key():
     assert cmd == {"type": "set_power", "auto": False}
 
 
+RGB_SET = {
+    "type": "channel.set", "line": 1, "unit": 4, "channel": "rgb", "value": 1,
+    "level": {"from": "brightness_pct", "round": "nearest", "optional": True},
+    "hue": {"from": "hue", "round": "nearest", "optional": True},
+    "sat": {"from": "saturation", "round": "nearest", "optional": True},
+}
+
+
+def test_build_command_optional_fields_left_out():
+    # голова щита: HA задал только цвет - яркость не уходит, модуль держит свою
+    cmd = build_command(RGB_SET, {"hue": 120.4, "saturation": 50})
+    assert cmd == {"type": "channel.set", "line": 1, "unit": 4, "channel": "rgb", "value": 1, "hue": 120, "sat": 50}
+    assert "level" not in build_command(RGB_SET, {"brightness_pct": None})
+    assert build_command(RGB_SET, {"brightness_pct": 40})["level"] == 40
+
+
+def test_command_patches_light_color():
+    desc = {
+        "state": {
+            "is_on": {"ptr": "/d/dm/rgb"},
+            "hue": {"ptr": "/d/dm/rgb_hue"},
+            "saturation": {"ptr": "/d/dm/rgb_sat"},
+        },
+    }
+    fields = {"hue": 120, "saturation": 50}
+    patches = command_status_patches(desc, "set", build_command(RGB_SET, fields), fields)
+    assert patches == {"/d/dm/rgb": True, "/d/dm/rgb_hue": 120, "/d/dm/rgb_sat": 50}
+
+
 FAN = {
     "state": {
         "is_on": {"ptr": "/ventilation/on"},
@@ -160,3 +189,35 @@ def test_stale_status_keeps_optimistic_power():
     assert merged["ventilation"]["power_level"] == 4
     assert merged["ventilation"]["on"] is True
     assert status["ventilation"]["power_level"] == 0
+
+
+# Термостат зоны головы щита (Инженерный 4/8, Отопление 8): выход зоны и уставка в десятых °C
+HEAD_CLIMATE = {
+    "state": {
+        "hvac_mode": {"ptr": "/d/th/z1", "valid": "/d/th/online", "map": {"true": "heat", "false": "off"}},
+        "current_temp": {"ptr": "/d/th/z1_temp", "valid": "/d/th/online", "scale": 0.1},
+        "target_temp": {"ptr": "/d/th/z1_setpoint", "valid": "/d/th/online", "scale": 0.1},
+        "hvac_action": {"ptr": "/d/th/z1_heating", "valid": "/d/th/online", "map": {"true": "heating", "false": "idle"}},
+    },
+    "commands": {
+        "set_hvac_mode": {"type": "channel.set", "line": 1, "unit": 9, "channel": "z1",
+                          "value": {"from": "hvac_mode", "map": {"heat": 1, "off": 0}}},
+        "set_temperature": {"type": "channel.set", "line": 1, "unit": 9, "channel": "z1_setpoint",
+                            "value": {"from": "temperature", "scale": 10, "round": "nearest"}},
+    },
+}
+HEAD_STATUS = {"d": {"th": {"online": True, "z1": False, "z1_temp": 214, "z1_setpoint": 215, "z1_heating": True}}}
+
+
+def test_head_climate_state_and_commands():
+    assert resolve(HEAD_CLIMATE["state"]["hvac_mode"], HEAD_STATUS) == ("off", True)
+    assert abs(resolve(HEAD_CLIMATE["state"]["current_temp"], HEAD_STATUS)[0] - 21.4) < 1e-9
+    assert resolve(HEAD_CLIMATE["state"]["hvac_action"], HEAD_STATUS) == ("heating", True)
+    cmd = build_command(HEAD_CLIMATE["commands"]["set_temperature"], {"temperature": 23.5})
+    assert cmd["channel"] == "z1_setpoint" and cmd["value"] == 235
+    cmd = build_command(HEAD_CLIMATE["commands"]["set_hvac_mode"], {"hvac_mode": "heat"})
+    assert cmd["channel"] == "z1" and cmd["value"] == 1
+    patches = command_status_patches(HEAD_CLIMATE, "set_hvac_mode", cmd, {"hvac_mode": "heat"})
+    assert patches == {"/d/th/z1": True}
+    patches = command_status_patches(HEAD_CLIMATE, "set_temperature", {"value": 235}, {"temperature": 23.5})
+    assert abs(patches["/d/th/z1_setpoint"] - 235) < 1e-9

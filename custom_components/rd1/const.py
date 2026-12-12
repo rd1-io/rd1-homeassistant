@@ -22,6 +22,7 @@ PLATFORMS = [
     "fan",
     "climate",
     "humidifier",
+    "cover",
 ]
 
 POLL_INTERVAL = timedelta(seconds=5)
