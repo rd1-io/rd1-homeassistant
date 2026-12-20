@@ -70,7 +70,7 @@ class Rd1ConfigFlow(ConfigFlow, domain=DOMAIN):
             catalog = await client.get_catalog()
         except Rd1AuthError as exc:
             raise ValueError("invalid_auth") from exc
-        except Rd1ApiError as exc:
+        except (Rd1ApiError, TimeoutError) as exc:
             raise ValueError("unreachable") from exc
         if catalog.get("ha_api") != 1:
             raise ValueError("unsupported_api")
@@ -90,6 +90,8 @@ class Rd1ConfigFlow(ConfigFlow, domain=DOMAIN):
             except ValueError as exc:
                 errors["base"] = str(exc)
             else:
+                await self.async_set_unique_id(str(catalog["serial"]))
+                self._abort_if_unique_id_configured()
                 return self._make_entry(host, str(catalog["serial"]), catalog)
         return self.async_show_form(
             step_id="user",
@@ -104,8 +106,11 @@ class Rd1ConfigFlow(ConfigFlow, domain=DOMAIN):
         serial = str(props.get("serial") or "")
         product = str(props.get("product") or "")
 
+        if not _SERIAL.fullmatch(serial):
+            return self.async_abort(reason="bad_serial")
         await self.async_set_unique_id(serial)
-        self._abort_if_unique_id_configured(updates={CONF_HOST: host})
+        # Не перенаправляем действующий токен по одному объявлению mDNS.
+        self._abort_if_unique_id_configured()
 
         self._discovered_host = host
         self._discovery_placeholders = {
@@ -128,6 +133,9 @@ class Rd1ConfigFlow(ConfigFlow, domain=DOMAIN):
                     return self.async_abort(reason=str(exc))
                 errors["base"] = "invalid_auth"
             else:
+                if catalog["serial"] != self.unique_id:
+                    return self.async_abort(reason="bad_serial")
+                self._abort_if_unique_id_configured()
                 return self._make_entry(host, str(catalog["serial"]), catalog)
         return self.async_show_form(
             step_id="zeroconf_confirm",
@@ -140,7 +148,11 @@ class Rd1ConfigFlow(ConfigFlow, domain=DOMAIN):
         name = str(catalog.get("name") or catalog.get("product") or serial)
         return self.async_create_entry(
             title=entry_title(name, host),
-            data={CONF_HOST: host, CONF_SERIAL: serial, **({CONF_TOKEN: self._token} if self._token else {})},
+            data={
+                CONF_HOST: host, CONF_SERIAL: serial,
+                **({"site_id": catalog["site_id"]} if catalog.get("site_id") else {}),
+                **({CONF_TOKEN: self._token} if self._token else {}),
+            },
         )
 
 
@@ -160,20 +172,34 @@ class Rd1OptionsFlow(OptionsFlow):
                 catalog = await client.get_catalog()
             except Rd1AuthError:
                 errors["base"] = "invalid_auth"
-            except Rd1ApiError:
+            except (Rd1ApiError, TimeoutError):
                 errors["base"] = "unreachable"
             else:
                 if catalog.get("ha_api") != 1:
                     errors["base"] = "unsupported_api"
-                elif str(catalog.get("serial") or "") != str(self.config_entry.data.get(CONF_SERIAL)):
+                elif not _SERIAL.fullmatch(str(catalog.get("serial") or "")):
+                    errors["base"] = "serial_mismatch"
+                elif str(catalog["serial"]) != str(self.config_entry.data.get(CONF_SERIAL)) and not (
+                    user_input.get("replace") and token and token != current_token and
+                    catalog.get("site_id") and catalog.get("site_id") == (
+                        self.config_entry.data.get("site_id") or
+                        "site_" + str(self.config_entry.data[CONF_SERIAL]).lower().replace("-", "_")
+                    ) and not any(e.entry_id != self.config_entry.entry_id and
+                                  e.data.get(CONF_SERIAL) == catalog["serial"]
+                                  for e in self.hass.config_entries.async_entries(DOMAIN))
+                ):
                     errors["base"] = "serial_mismatch"
                 else:
                     name = str(catalog.get("name") or catalog.get("product") or catalog.get("serial"))
                     self.hass.config_entries.async_update_entry(
                         self.config_entry,
+                        unique_id=str(catalog["serial"]),
                         data={
                             **{k: v for k, v in self.config_entry.data.items() if k != CONF_TOKEN},
                             CONF_HOST: host,
+                            "registry_serial": self.config_entry.data.get("registry_serial", self.config_entry.data[CONF_SERIAL]),
+                            CONF_SERIAL: catalog["serial"],
+                            "site_id": catalog.get("site_id"),
                             **({CONF_TOKEN: token} if token else {}),
                         },
                         title=entry_title(name, host),
@@ -185,6 +211,7 @@ class Rd1OptionsFlow(OptionsFlow):
             data_schema=vol.Schema(
                 {
                     vol.Required(CONF_HOST, default=current): str,
+                    vol.Optional("replace", default=False): bool,
                     vol.Optional(CONF_TOKEN, description={"suggested_value": current_token}): str,
                 }
             ),

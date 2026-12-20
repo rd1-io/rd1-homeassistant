@@ -54,7 +54,7 @@ class Rd1Coordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     @property
     def serial(self) -> str:
-        return str(self.entry.data["serial"])
+        return str(self.entry.data.get("registry_serial", self.entry.data["serial"]))
 
     @property
     def entities(self) -> list[dict[str, Any]]:
