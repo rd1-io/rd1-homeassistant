@@ -38,6 +38,8 @@ class FakeHead:
         self.rev = 1
         self.key = False
         self.sockets: list[web.WebSocketResponse] = []
+        self.opened: list[float] = []
+        self.full = False
         self.status_calls = 0
         self.auth: list[str | None] = []
         self.runner: web.AppRunner | None = None
@@ -68,6 +70,10 @@ class FakeHead:
         ws = web.WebSocketResponse()
         await ws.prepare(request)
         self.sockets.append(ws)
+        self.opened.append(asyncio.get_running_loop().time())
+        if self.full:                                  # нет места слушателю: голова закрывает сразу
+            await ws.close()
+            return ws
         await ws.send_json({"ha_rev": self.rev, "seq": 1, "d": self.status()["d"]})
         async for _ in ws:
             pass
@@ -147,6 +153,34 @@ async def test_changes_arrive_without_polling(socket_enabled, hass: HomeAssistan
         await _until(lambda: not coordinator.push_connected, "обрыв не замечен")
         assert coordinator.update_interval == POLL_INTERVAL
         await _until(lambda: hass.states.get(key).state == "off", "после обрыва состояние не перечитано")
+
+        assert await hass.config_entries.async_unload(entry.entry_id)
+        await hass.async_block_till_done()
+    finally:
+        await head.stop()
+
+
+async def test_channel_reopens_in_a_second(socket_enabled, hass: HomeAssistant, enable_custom_integrations,
+                                           monkeypatch) -> None:
+    monkeypatch.setattr("custom_components.rd1.coordinator.PUSH_STABLE", 0.2)
+    head = FakeHead()
+    await head.start()
+    try:
+        entry, coordinator, key = await _setup(hass, head)
+        await _until(lambda: coordinator.push_connected, "канал изменений не открылся")
+        await asyncio.sleep(0.3)
+        # канал поработал и оборвался: он открыт снова через секунду, а не через пять
+        closed = asyncio.get_running_loop().time()
+        await head.sockets[0].close()
+        await _until(lambda: len(head.opened) == 2 and coordinator.push_connected, "канал не открылся снова", 3.0)
+        assert 0.8 < head.opened[1] - closed < 2.0
+        # голова закрывает канал сразу, раз за разом: паузы растут, а не остаются в секунду
+        await asyncio.sleep(0.3)
+        head.full = True
+        await head.sockets[1].close()
+        await _until(lambda: len(head.opened) == 4, "канал не пробовали открыть снова", 6.0)
+        assert head.opened[3] - head.opened[2] > 1.8
+        assert coordinator.update_interval == POLL_INTERVAL
 
         assert await hass.config_entries.async_unload(entry.entry_id)
         await hass.async_block_till_done()

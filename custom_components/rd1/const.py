@@ -30,7 +30,8 @@ POLL_INTERVAL = timedelta(seconds=5)
 # Пока открыт канал изменений (GET /api/events, WebSocket), опрос только страховка
 PUSH_POLL_INTERVAL = timedelta(seconds=30)
 PUSH_HEARTBEAT = 30          # пинг раз в столько секунд; нет ответа - канал закрыт, снова опрос
-PUSH_RETRY_MIN = 5           # повтор после обрыва: 5 с, 10 с ... до минуты
+PUSH_RETRY_MIN = 1           # повтор после обрыва: 1 с, 2 с ... до минуты
+PUSH_STABLE = 10             # канал прожил столько секунд: следующий повтор снова через 1 с
 PUSH_RETRY_MAX = 60
 PUSH_RETRY_UNSUPPORTED = 300  # прошивка без канала: вдруг её обновят
 REQUEST_TIMEOUT = 8

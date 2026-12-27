@@ -32,6 +32,7 @@ from .const import (
     PUSH_POLL_INTERVAL,
     PUSH_RETRY_MAX,
     PUSH_RETRY_MIN,
+    PUSH_STABLE,
     PUSH_RETRY_UNSUPPORTED,
 )
 from .state_resolver import (
@@ -197,8 +198,8 @@ class Rd1Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         while True:
             try:
                 ws = await self.client.open_events()
+                opened = self.hass.loop.time()
                 try:
-                    delay = PUSH_RETRY_MIN
                     self._set_push(True)
                     async for msg in ws:
                         if msg.type == aiohttp.WSMsgType.TEXT:
@@ -209,6 +210,10 @@ class Rd1Coordinator(DataUpdateCoordinator[dict[str, Any]]):
                         elif msg.type == aiohttp.WSMsgType.ERROR:
                             break
                 finally:
+                    # Канал, который контроллер закрывает сразу (нет места слушателю), не
+                    # переоткрывается каждую секунду: пауза растёт, пока он не продержится
+                    if self.hass.loop.time() - opened >= PUSH_STABLE:
+                        delay = PUSH_RETRY_MIN
                     self._set_push(False)
                     await ws.close()
             except Rd1PushUnsupported:
