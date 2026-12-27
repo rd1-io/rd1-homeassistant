@@ -55,6 +55,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     coordinator.last_reload_rev = coordinator.rev
     coordinator.sync_entry_title()
+    # Прошивка с каналом изменений шлёт их сама; без него остаётся опрос
+    coordinator.start_push()
     entry.async_on_unload(
         coordinator.async_add_listener(_reload_on_rev_change)
     )

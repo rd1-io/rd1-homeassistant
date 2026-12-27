@@ -8,6 +8,7 @@ from custom_components.rd1.state_resolver import (
     command_status_patches,
     entity_available,
     expand_linked_patches,
+    merge_changes,
     resolve,
 )
 
@@ -221,3 +222,28 @@ def test_head_climate_state_and_commands():
     assert patches == {"/d/th/z1": True}
     patches = command_status_patches(HEAD_CLIMATE, "set_temperature", {"value": 235}, {"temperature": 23.5})
     assert abs(patches["/d/th/z1_setpoint"] - 235) < 1e-9
+
+
+def test_merge_changes_replaces_only_changed_devices():
+    status = {"ha_rev": 3, "d": {"ra": {"online": True, "k1": False, "k2": True}, "dm": {"online": True, "rgb": False}}}
+    out = merge_changes(status, {"ha_rev": 3, "seq": 7, "d": {"ra": {"online": True, "k1": True, "k2": True}}})
+    assert out["d"]["ra"]["k1"] is True and out["d"]["dm"] == {"online": True, "rgb": False}
+    assert out["ha_rev"] == 3 and "seq" not in out
+    # исходный документ не тронут: его ещё читают сущности
+    assert status["d"]["ra"]["k1"] is False
+
+
+def test_merge_changes_device_went_offline_and_new_rev():
+    status = {"ha_rev": 3, "d": {"ra": {"online": True, "k1": True}}}
+    out = merge_changes(status, {"ha_rev": 4, "d": {"ra": {"online": False}, "sh": {"online": True}}})
+    # устройство приходит целиком: каналов пропавшего со связи больше нет
+    assert out["d"]["ra"] == {"online": False} and out["d"]["sh"] == {"online": True} and out["ha_rev"] == 4
+
+
+def test_merge_changes_ignores_what_is_not_a_frame():
+    status = {"ha_rev": 1, "d": {}}
+    assert merge_changes(status, None) is None
+    assert merge_changes(status, {"d": []}) is None
+    assert merge_changes(status, ["x"]) is None
+    # первый кадр без состояния (пустой щит) и документ без d
+    assert merge_changes({}, {"ha_rev": 1, "d": {}}) == {"ha_rev": 1, "d": {}}

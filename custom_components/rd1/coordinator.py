@@ -3,25 +3,42 @@
 Polls GET /api/status every POLL_INTERVAL. The catalog (GET /api/ha) is
 re-fetched only when `ha_rev` in the status document changes (or on the
 first poll / older firmware that does not publish `ha_rev`).
+
+Firmware with a change channel (GET /api/events, WebSocket) pushes every change
+as it happens: while the channel is open the poll is only a safety net
+(PUSH_POLL_INTERVAL). Without the channel, or when it drops, polling is as before.
 """
 
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import time
 from typing import Any
+
+import aiohttp
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .api import Rd1ApiClient
+from .api import Rd1ApiClient, Rd1PushUnsupported
 from .config_flow import entry_title
-from .const import CONF_HOST, DOMAIN, POLL_INTERVAL
+from .const import (
+    CONF_HOST,
+    DOMAIN,
+    POLL_INTERVAL,
+    PUSH_POLL_INTERVAL,
+    PUSH_RETRY_MAX,
+    PUSH_RETRY_MIN,
+    PUSH_RETRY_UNSUPPORTED,
+)
 from .state_resolver import (
     apply_pointer_patches,
     command_status_patches,
     expand_linked_patches,
+    merge_changes,
     pointer_get,
 )
 
@@ -51,6 +68,7 @@ class Rd1Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.last_reload_rev: int | None = None
         self._optimistic: dict[str, Any] = {}
         self._optimistic_until: float = 0.0
+        self.push_connected = False
 
     @property
     def serial(self) -> str:
@@ -142,6 +160,64 @@ class Rd1Coordinator(DataUpdateCoordinator[dict[str, Any]]):
         if not self._optimistic:
             return status
         return apply_pointer_patches(status, self._optimistic)
+
+    # ---- канал изменений: голова сама шлёт то, что сменилось
+
+    def start_push(self) -> None:
+        """Listen to the change channel for as long as the entry is loaded."""
+        self.entry.async_create_background_task(
+            self.hass, self._push_loop(), name=f"{self.name} changes"
+        )
+
+    def _set_push(self, connected: bool) -> None:
+        if connected == self.push_connected:
+            return
+        self.push_connected = connected
+        self.update_interval = PUSH_POLL_INTERVAL if connected else POLL_INTERVAL
+        _LOGGER.debug("%s: change channel %s", self.client.host, "open" if connected else "closed")
+        if not connected:
+            # снова опрос: сразу узнать, что пропустили
+            self.hass.async_create_task(self.async_request_refresh())
+
+    def apply_push(self, message: Any) -> None:
+        """One frame of the change channel: show it at once."""
+        status = merge_changes(self.status, message)
+        if status is None or not self.catalog:
+            return
+        if status.get("ha_rev") != self.rev:
+            # другой каталог: его приносит опрос, он же перезагрузит сущности
+            self.hass.async_create_task(self.async_request_refresh())
+            return
+        status = self._reconcile_optimistic(status)
+        self.status = status
+        self.async_set_updated_data({"catalog": self.catalog, "status": status})
+
+    async def _push_loop(self) -> None:
+        delay = PUSH_RETRY_MIN
+        while True:
+            try:
+                ws = await self.client.open_events()
+                try:
+                    delay = PUSH_RETRY_MIN
+                    self._set_push(True)
+                    async for msg in ws:
+                        if msg.type == aiohttp.WSMsgType.TEXT:
+                            try:
+                                self.apply_push(json.loads(msg.data))
+                            except ValueError:
+                                _LOGGER.debug("%s: bad frame on the change channel", self.client.host)
+                        elif msg.type == aiohttp.WSMsgType.ERROR:
+                            break
+                finally:
+                    self._set_push(False)
+                    await ws.close()
+            except Rd1PushUnsupported:
+                delay = PUSH_RETRY_UNSUPPORTED
+            except Exception as exc:  # noqa: BLE001 — опрос продолжает работать, канал пробуем снова
+                _LOGGER.debug("%s: change channel: %s", self.client.host, exc)
+            await asyncio.sleep(delay)
+            if delay < PUSH_RETRY_MAX:
+                delay = min(delay * 2, PUSH_RETRY_MAX)
 
     async def _async_update_data(self) -> dict[str, Any]:
         host = str(self.entry.data.get(CONF_HOST) or "")

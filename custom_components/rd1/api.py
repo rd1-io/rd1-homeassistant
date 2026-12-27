@@ -8,7 +8,7 @@ from typing import Any
 import aiohttp
 from homeassistant.exceptions import HomeAssistantError
 
-from .const import CATALOG_PATH, CMD_PATH, REQUEST_TIMEOUT, STATUS_PATH
+from .const import CATALOG_PATH, CMD_PATH, EVENTS_PATH, PUSH_HEARTBEAT, REQUEST_TIMEOUT, STATUS_PATH
 
 
 class Rd1ApiError(HomeAssistantError):
@@ -17,6 +17,10 @@ class Rd1ApiError(HomeAssistantError):
 
 class Rd1AuthError(Rd1ApiError):
     """The CU wants a token (local password is set) or the token is wrong."""
+
+
+class Rd1PushUnsupported(Rd1ApiError):
+    """The firmware has no change channel (GET /api/events): keep polling."""
 
 
 class Rd1CommandRejected(HomeAssistantError):
@@ -65,6 +69,26 @@ class Rd1ApiClient:
     async def get_status(self) -> dict[str, Any]:
         """GET /api/status → the state document the catalog points into."""
         return await self._get_json(STATUS_PATH)
+
+    async def open_events(self) -> aiohttp.ClientWebSocketResponse:
+        """GET /api/events (WebSocket): the CU sends the whole state, then every change.
+
+        Each text frame is `{ha_rev, seq, d: {<device>: {...}}}`: the same per-device
+        objects as in /api/status, only for the devices that changed.
+        """
+        url = f"ws://{self._host}{EVENTS_PATH}"
+        try:
+            async with asyncio.timeout(REQUEST_TIMEOUT):
+                return await self._session.ws_connect(url, headers=self._headers, heartbeat=PUSH_HEARTBEAT)
+        except aiohttp.WSServerHandshakeError as exc:
+            if exc.status in (401, 403):
+                raise Rd1AuthError(f"{self._host}: нужен токен доступа") from exc
+            # 404, 400, 405: прошивка без канала изменений
+            raise Rd1PushUnsupported(f"{self._host}: нет канала изменений ({exc.status})") from exc
+        except TimeoutError as exc:
+            raise Rd1ApiError(f"Таймаут запроса к {self._host}") from exc
+        except aiohttp.ClientError as exc:
+            raise Rd1ApiError(f"Ошибка запроса к {self._host}: {exc}") from exc
 
     async def post_command(self, command: dict[str, Any]) -> None:
         """POST /api/cmd. Raises Rd1CommandRejected on a conscious refusal."""

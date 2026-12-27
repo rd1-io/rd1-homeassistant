@@ -171,6 +171,26 @@ def apply_pointer_patches(status: dict[str, Any], patches: dict[str, Any]) -> di
     return out
 
 
+def merge_changes(status: dict[str, Any], message: Any) -> dict[str, Any] | None:
+    """Merge one frame of the change channel into the status document.
+
+    A frame is `{ha_rev, d: {<device>: {...}}}`: whole per-device objects, as in
+    /api/status, for the devices that changed. Returns a new document, or None when
+    the frame is not one (the caller ignores it). The input is not modified.
+    """
+    if not isinstance(message, dict) or not isinstance(message.get("d"), dict):
+        return None
+    out = dict(status)
+    devices = dict(status.get("d") or {}) if isinstance(status.get("d"), dict) else {}
+    for dev_id, state in message["d"].items():
+        if isinstance(state, dict):
+            devices[dev_id] = state
+    out["d"] = devices
+    if message.get("ha_rev") is not None:
+        out["ha_rev"] = message["ha_rev"]
+    return out
+
+
 def _invert_ptr_value(spec: dict[str, Any], ha_value: Any) -> Any:
     """Undo map/scale so a HA service value can be written back into status."""
     value = ha_value
